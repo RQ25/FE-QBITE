@@ -3,6 +3,7 @@
 import React, { useEffect, useState, useCallback, FormEvent } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
+import imageCompression from "browser-image-compression";
 import { get, post } from "@/lib/api-bridge";
 import { IOrder, OrderStatus } from "@/app/types";
 import { BASE_IMAGE_PROOF } from "@/global";
@@ -111,9 +112,10 @@ export default function OrderTrackingPage() {
   const [timeLeft, setTimeLeft] = useState<string>("");
   const [isTimeUp, setIsTimeUp] = useState<boolean>(false);
 
-  // Upload state
+  // Upload & Compression state
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [compressing, setCompressing] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
   const [qrisImgError, setQrisImgError] = useState<boolean>(false);
 
@@ -165,19 +167,54 @@ export default function OrderTrackingPage() {
     return () => clearInterval(interval);
   }, [order]);
 
-  const handleFileSelect = (file: File | undefined) => {
+  const handleFileSelect = async (file: File | undefined) => {
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      toast.warning("Ukuran foto maksimal 3MB.", { containerId: "toastTracking" });
+    if (!file.type.startsWith("image/")) {
+      toast.warning("File harus berupa gambar (JPG, PNG, WEBP, atau HEIC).", {
+        containerId: "toastTracking",
+      });
       return;
     }
-    setProofFile(file);
-    setPreviewUrl(URL.createObjectURL(file));
+
+    setCompressing(true);
+    try {
+      const compressedBlob = await imageCompression(file, {
+        maxSizeMB: 0.4,
+        maxWidthOrHeight: 1280,
+        useWebWorker: true,
+        initialQuality: 0.8,
+      });
+
+      const finalFile = new File([compressedBlob], file.name, {
+        type: compressedBlob.type || file.type,
+        lastModified: file.lastModified,
+      });
+
+      if (finalFile.size > 3 * 1024 * 1024) {
+        toast.warning("Ukuran foto setelah kompresi masih melebihi 3MB.", {
+          containerId: "toastTracking",
+        });
+        return;
+      }
+
+      setProofFile(finalFile);
+      setPreviewUrl(URL.createObjectURL(finalFile));
+    } catch {
+      // Fallback jika format gambar tertentu gagal dikompres browser
+      if (file.size > 3 * 1024 * 1024) {
+        toast.warning("Ukuran foto maksimal 3MB.", { containerId: "toastTracking" });
+        return;
+      }
+      setProofFile(file);
+      setPreviewUrl(URL.createObjectURL(file));
+    } finally {
+      setCompressing(false);
+    }
   };
 
   const handleUploadProof = async (e: FormEvent) => {
     e.preventDefault();
-    if (!proofFile || uploading) {
+    if (!proofFile || uploading || compressing) {
       toast.warning("Pilih foto bukti transfer terlebih dahulu!", {
         containerId: "toastTracking",
       });
@@ -444,7 +481,7 @@ export default function OrderTrackingPage() {
                 </div>
               </div>
 
-              {/* Kolom Kanan: Upload Form (Kompatibel Android & iOS) */}
+              {/* Kolom Kanan: Upload Form dengan Auto-Compression */}
               <form onSubmit={handleUploadProof} className="space-y-4">
                 <div>
                   <h3 className="font-extrabold text-base text-[#292D2B]">
@@ -463,6 +500,7 @@ export default function OrderTrackingPage() {
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={compressing || uploading}
                     aria-label="Pilih foto bukti transfer"
                     onChange={(e) => {
                       handleFileSelect(e.target.files?.[0]);
@@ -470,7 +508,14 @@ export default function OrderTrackingPage() {
                     }}
                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                   />
-                  {previewUrl ? (
+                  {compressing ? (
+                    <div className="py-8 space-y-2 pointer-events-none">
+                      <RefreshCw className="w-6 h-6 text-[#245F52] animate-spin mx-auto" />
+                      <p className="text-xs font-bold text-[#245F52]">
+                        Mengoptimalkan ukuran gambar...
+                      </p>
+                    </div>
+                  ) : previewUrl ? (
                     <div className="space-y-2 pointer-events-none">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
@@ -490,17 +535,23 @@ export default function OrderTrackingPage() {
                       <p className="text-xs font-bold text-[#292D2B]">
                         Klik untuk pilih foto bukti transfer
                       </p>
-                      <p className="text-[11px] text-[#777D78]">JPG, PNG, atau WEBP (Maks. 3MB)</p>
+                      <p className="text-[11px] text-[#777D78]">
+                        JPG, PNG, atau WEBP (Otomatis dikompres)
+                      </p>
                     </div>
                   )}
                 </div>
 
                 <button
                   type="submit"
-                  disabled={!proofFile || uploading}
+                  disabled={!proofFile || uploading || compressing}
                   className="w-full py-3.5 rounded-xl bg-[#ED7134] hover:bg-[#C95724] text-white font-extrabold text-xs sm:text-sm transition cursor-pointer disabled:opacity-50"
                 >
-                  {uploading ? "Mengunggah Bukti..." : "Kirim Bukti Pembayaran"}
+                  {uploading
+                    ? "Mengunggah Bukti..."
+                    : compressing
+                      ? "Memproses Foto..."
+                      : "Kirim Bukti Pembayaran"}
                 </button>
               </form>
             </div>
